@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_quality_gate:
+        description: "Run the RAG quality gate (needs the GROQ_API_KEY secret and data/raw PDFs)"
+        type: boolean
+        default: false
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q tests
+
+  config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose files are valid
+        run: touch .env && docker compose config -q
+      - name: Prometheus config and alert rules are valid
+        run: |
+          docker run --rm -v "$PWD/infra/prometheus:/p" --entrypoint promtool prom/prometheus:v3.1.0 check rules /p/alerts.yml
+      - name: Dashboards are generated from scripts/build_dashboards.py
+        run: |
+          python scripts/build_dashboards.py
+          git diff --exit-code infra/grafana/dashboards
+
+  images:
+    runs-on: ubuntu-latest
+    needs: [tests]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build every service image
+        run: touch .env && docker compose build
+
+  quality-gate:
+    # Automated RAG evaluation with regression detection (bonus).
+    if: github.event_name == 'workflow_dispatch' && inputs.run_quality_gate
+    runs-on: ubuntu-latest
+    needs: [images]
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Start the stack
+        run: |
+          echo "GROQ_API_KEY=${GROQ_API_KEY}" > .env
+          docker compose up --build -d
+          sleep 60
+      - name: Index the dataset
+        run: pip install httpx && python scripts/ingest_all.py
+      - name: Evaluate a fixed subset and compare with the quality gate
+        run: |
+          pip install -r eval/requirements.txt
+          python eval/run_eval.py --name ci --limit 20
+          python eval/check_regression.py eval/results/ci/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: eval-ci, path: eval/results/ci }

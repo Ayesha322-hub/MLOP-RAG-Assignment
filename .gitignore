@@ -1,0 +1,23 @@
+# secrets
+.env
+secrets/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# node (report builder)
+report/node_modules/
+
+# local data (the PDFs are the dataset snapshot: commit them only if the licence allows)
+data/uploads/
+data/failed/
+data/cache/
+
+# raw locust CSVs are large; summaries and graphs are kept
+loadtest/results/**/*_stats_history.csv
+loadtest/results/**/*_failures.csv
+loadtest/results/**/*_exceptions.csv

@@ -1,0 +1,8 @@
+{
+  "name": "ragops-report",
+  "private": true,
+  "type": "module",
+  "description": "Builds Technical_Report.docx from the measured results",
+  "scripts": { "build": "node build_report.mjs" },
+  "dependencies": { "docx": "^9.5.0" }
+}

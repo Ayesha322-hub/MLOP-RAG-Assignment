@@ -1,0 +1,12 @@
+{
+  "_comment": "Minimum acceptable scores. Set them a little below your measured baseline after the first full run.",
+  "ragas_min": {
+    "faithfulness": 0.7,
+    "answer_relevancy": 0.7,
+    "context_precision": 0.6,
+    "context_recall": 0.6,
+    "answer_correctness": 0.5
+  },
+  "correct_abstention_min": 0.8,
+  "p95_latency_max_s": 15
+}

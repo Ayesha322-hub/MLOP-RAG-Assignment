@@ -1,0 +1,18 @@
+[project]
+name = "ragcommon"
+version = "1.0.0"
+description = "Shared config, logging, metrics and HTTP helpers for the RAGOps services"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115",
+  "httpx>=0.27",
+  "prometheus-client>=0.21",
+  "tenacity>=9.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ragcommon"]

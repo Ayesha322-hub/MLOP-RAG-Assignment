@@ -1,0 +1,88 @@
+# Monitoring and centralized logging stack, deployable on its own:
+#   docker compose -f docker-compose.monitoring.yml up -d
+# Prometheus (metrics + alert rules) -> Alertmanager, Loki (logs) <- Alloy (log shipper),
+# cAdvisor (CPU/memory per container), redis-exporter, Grafana (dashboards).
+name: ragops
+
+x-mon-defaults: &mon-defaults
+  restart: unless-stopped
+  networks: [ragnet]
+
+services:
+  prometheus:
+    <<: *mon-defaults
+    image: prom/prometheus:v3.1.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+
+  alertmanager:
+    <<: *mon-defaults
+    image: prom/alertmanager:v0.28.0
+    volumes: ["./infra/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    ports: ["${ALERTMANAGER_PORT:-9093}:9093"]
+
+  loki:
+    <<: *mon-defaults
+    image: grafana/loki:3.3.2
+    command: -config.file=/etc/loki/loki.yml
+    volumes:
+      - ./infra/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki:/loki
+
+  alloy:
+    <<: *mon-defaults
+    image: grafana/alloy:v1.5.1
+    command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy
+    volumes:
+      - ./infra/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+
+  cadvisor:
+    <<: *mon-defaults
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    privileged: true
+    command: ["--docker_only=true", "--housekeeping_interval=5s", "--store_container_labels=true"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  redis-exporter:
+    <<: *mon-defaults
+    image: oliver006/redis_exporter:v1.66.0
+    environment: { REDIS_ADDR: "redis://redis:6379" }
+
+  grafana:
+    <<: *mon-defaults
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      # read-only access for reviewers through the live URL
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rag-overview.json
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3000}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    depends_on: [prometheus, loki]
+
+volumes:
+  prometheus:
+  loki:
+  grafana:
+
+networks:
+  ragnet:
+    name: ragops_net

@@ -1,0 +1,57 @@
+groups:
+  - name: ragops-slo
+    rules:
+      - alert: HighQueryLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(rag_stage_duration_seconds_bucket{stage="end_to_end"}[5m]))) > 8
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "P95 end-to-end query latency is above 8 s"
+          description: "P95 latency is {{ $value | humanizeDuration }} over the last 5 minutes."
+
+      - alert: HighQueryErrorRate
+        expr: |
+          sum(rate(rag_http_requests_total{service="gateway",endpoint="/query",status=~"5.."}[5m]))
+            /
+          clamp_min(sum(rate(rag_http_requests_total{service="gateway",endpoint="/query"}[5m])), 1e-9) > 0.05
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 5% of queries fail"
+          description: "Gateway 5xx ratio is {{ $value | humanizePercentage }}."
+
+      - alert: ServiceUnavailable
+        expr: |
+          sum by (job) (up{job=~"gateway|retrieval|generation|embedding|ingestion-api|ingestion-worker|qdrant"}) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "All replicas of {{ $labels.job }} are down"
+
+      - alert: ReplicaDown
+        expr: up{job=~"gateway|retrieval|generation|embedding|ingestion-worker|qdrant"} == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }} instance {{ $labels.instance }} is down"
+
+      - alert: LLMApiFailures
+        expr: sum(rate(rag_llm_errors_total[5m])) > 0.05
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "LLM API calls are failing ({{ $value | humanize }} errors/s)"
+
+      - alert: IngestionFailures
+        expr: sum(increase(rag_ingest_documents_total{status=~"failed.*"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} document(s) failed ingestion in the last 15 minutes"
+
+      - alert: QdrantNodeErrors
+        expr: sum(rate(rag_qdrant_errors_total[5m])) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Services are failing over between Qdrant nodes"

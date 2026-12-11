@@ -1,0 +1,12 @@
+# Unit tests (no Docker, no model downloads: hash embeddings + mock LLM)
+fastapi==0.115.6
+pydantic==2.10.3
+httpx==0.28.1
+prometheus-client==0.21.1
+tenacity==9.0.0
+qdrant-client==1.13.3
+redis==5.2.1
+pypdf==5.1.0
+tiktoken==0.8.0
+pytest==8.3.4
+pyyaml==6.0.2

@@ -1,0 +1,14 @@
+# Alerts are visible in the Alertmanager UI (http://localhost:9093) and in Grafana.
+# To get notifications, add a receiver (email, Slack, webhook) below and point the route at it.
+route:
+  receiver: default
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: default
+    # Example webhook receiver (uncomment and set a URL):
+    # webhook_configs:
+    #   - url: http://my-webhook.example/alerts

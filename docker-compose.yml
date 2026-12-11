@@ -1,0 +1,213 @@
+# RAGOps - Insurance Policy QA (UBL policy wordings)
+# Deploy everything:            docker compose up --build -d
+# Scale a stateless service:    docker compose up -d --no-deps --scale embedding=4 embedding
+# Monitoring is a separate file (included below) and can be deployed on its own:
+#                               docker compose -f docker-compose.monitoring.yml up -d
+name: ragops
+
+include:
+  - docker-compose.monitoring.yml
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  networks: [ragnet]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-python-healthcheck: &python-healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=2).status==200 else 1)"]
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 30s
+
+x-qdrant: &qdrant
+  <<: *service-defaults
+  image: qdrant/qdrant:v1.13.6
+  environment:
+    QDRANT__CLUSTER__ENABLED: "true"
+    QDRANT__LOG_LEVEL: INFO
+    QDRANT__TELEMETRY_DISABLED: "true"
+  healthcheck:
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+
+services:
+  # ---------------------------------------------------------------- storage
+  qdrant-1:
+    <<: *qdrant
+    command: ./qdrant --uri http://qdrant-1:6335
+    ports: ["${QDRANT_PORT:-6333}:6333"]   # dashboard: http://localhost:6333/dashboard
+    volumes: [qdrant1:/qdrant/storage]
+
+  qdrant-2:
+    <<: *qdrant
+    command: bash -c "sleep 5 && ./qdrant --bootstrap http://qdrant-1:6335 --uri http://qdrant-2:6335"
+    volumes: [qdrant2:/qdrant/storage]
+    depends_on: { qdrant-1: { condition: service_healthy } }
+
+  qdrant-3:
+    <<: *qdrant
+    command: bash -c "sleep 10 && ./qdrant --bootstrap http://qdrant-1:6335 --uri http://qdrant-3:6335"
+    volumes: [qdrant3:/qdrant/storage]
+    depends_on: { qdrant-1: { condition: service_healthy } }
+
+  redis:
+    <<: *service-defaults
+    image: redis:7.4-alpine
+    # volatile-lru: only cache keys (they have a TTL) can be evicted, never the ingestion queue
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-lru
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------- load balancer
+  lb:
+    <<: *service-defaults
+    image: nginx:1.28-alpine
+    volumes: ["./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["${GATEWAY_PORT:-8080}:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8088/lb-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # ------------------------------------------------------- online pipeline
+  embedding:
+    <<: *service-defaults
+    build: { context: ., dockerfile: services/embedding/Dockerfile }
+    image: ragops/embedding:latest
+    environment:
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-fastembed}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      EMBED_THREADS: ${EMBED_THREADS:-2}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    deploy:
+      replicas: ${EMBEDDING_REPLICAS:-2}
+      resources: { limits: { cpus: "${EMBEDDING_CPUS:-1.0}", memory: 1g } }
+    healthcheck: *python-healthcheck
+
+  retrieval:
+    <<: *service-defaults
+    build: { context: ., dockerfile: services/retrieval/Dockerfile }
+    image: ragops/retrieval:latest
+    environment:
+      EMBEDDING_URL: http://lb:8001
+      QDRANT_URLS: http://qdrant-1:6333,http://qdrant-2:6333,http://qdrant-3:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-policies_c512_o10}
+      REDIS_URL: redis://redis:6379/1
+      RERANK_ENABLED: ${RERANK_ENABLED:-false}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    deploy:
+      replicas: ${RETRIEVAL_REPLICAS:-2}
+      resources: { limits: { cpus: "${RETRIEVAL_CPUS:-1.0}", memory: 1g } }
+    healthcheck: *python-healthcheck
+    depends_on:
+      qdrant-1: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  generation:
+    <<: *service-defaults
+    build: { context: ., dockerfile: services/generation/Dockerfile }
+    image: ragops/generation:latest
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}        # read from .env (never committed)
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      LLM_PRICE_INPUT_PER_M: ${LLM_PRICE_INPUT_PER_M:-0.59}
+      LLM_PRICE_OUTPUT_PER_M: ${LLM_PRICE_OUTPUT_PER_M:-0.79}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-30}
+      LLM_MAX_ATTEMPTS: ${LLM_MAX_ATTEMPTS:-3}
+      MOCK_LATENCY_MS: ${MOCK_LATENCY_MS:-800}
+      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    deploy:
+      replicas: ${GENERATION_REPLICAS:-2}
+      resources: { limits: { cpus: "${GENERATION_CPUS:-0.5}", memory: 256m } }
+    healthcheck: *python-healthcheck
+
+  gateway:
+    <<: *service-defaults
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    image: ragops/gateway:latest
+    environment:
+      RETRIEVAL_URL: http://lb:8002
+      GENERATION_URL: http://lb:8003
+      REDIS_URL: ${ANSWER_CACHE_REDIS_URL:-redis://redis:6379/2}
+      TOP_K: ${TOP_K:-5}
+      ABSTAIN_MIN_SCORE: ${ABSTAIN_MIN_SCORE:-0.55}
+      MAX_INFLIGHT: ${MAX_INFLIGHT:-64}
+      ALLOW_QUERY_OVERRIDES: ${ALLOW_QUERY_OVERRIDES:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-2}
+      resources: { limits: { cpus: "${GATEWAY_CPUS:-0.5}", memory: 256m } }
+    healthcheck: *python-healthcheck
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # ------------------------------------------------------ offline pipeline
+  ingestion-api:
+    <<: *service-defaults
+    build: { context: ., dockerfile: services/ingestion/Dockerfile }
+    image: ragops/ingestion:latest
+    ports: ["${INGESTION_PORT:-8090}:8000"]
+    environment: &ingestion-env
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_URLS: http://qdrant-1:6333,http://qdrant-2:6333,http://qdrant-3:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-policies_c512_o10}
+      QDRANT_SHARDS: ${QDRANT_SHARDS:-3}
+      QDRANT_REPLICATION_FACTOR: ${QDRANT_REPLICATION_FACTOR:-2}
+      EMBEDDING_URL: http://lb:8001
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ingest-data:/data
+      - ./data/raw:/data/raw:ro          # the dataset snapshot (UBL policy PDFs)
+    healthcheck: *python-healthcheck
+    depends_on:
+      redis: { condition: service_healthy }
+      qdrant-1: { condition: service_healthy }
+
+  ingestion-worker:
+    <<: *service-defaults
+    image: ragops/ingestion:latest
+    command: ["python", "-m", "ingestion.worker"]
+    environment:
+      <<: *ingestion-env
+      METRICS_PORT: "9100"
+    volumes:
+      - ingest-data:/data
+      - ./data/raw:/data/raw:ro
+    deploy:
+      replicas: ${INGEST_WORKERS:-2}
+      resources: { limits: { cpus: "${INGEST_CPUS:-1.0}", memory: 1g } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      ingestion-api: { condition: service_started }   # same image, built by ingestion-api
+      redis: { condition: service_healthy }
+      qdrant-1: { condition: service_healthy }
+
+volumes:
+  qdrant1:
+  qdrant2:
+  qdrant3:
+  redis:
+  ingest-data:
+
+networks:
+  ragnet:
+    name: ragops_net

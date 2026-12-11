@@ -1,0 +1,64 @@
+// Render: dot -Tpng -Gdpi=150 docs/architecture.dot -o docs/architecture.png
+digraph ragops {
+  rankdir=LR;
+  fontname="Helvetica"; fontsize=12;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#1F3A5F", fillcolor="#EAF2FB", penwidth=1.2];
+  edge [fontname="Helvetica", fontsize=9, color="#475467"];
+  compound=true; newrank=true; nodesep=0.35; ranksep=0.55;
+
+  user [label="Client / Locust / eval", shape=oval, fillcolor="#FFFFFF"];
+  lb [label="nginx load balancer\n:8080 public  :8001-8003 internal\nleast_conn, passive health checks,\nretry on another replica", fillcolor="#FFFFFF"];
+
+  subgraph cluster_online {
+    label="Online pipeline (stateless, horizontally scaled)"; style="rounded,dashed"; color="#4F83C2"; fontcolor="#1F3A5F";
+    gateway [label="API gateway  x N\n/query /retrieve\nabstention, backpressure,\nanswer cache"];
+    retrieval [label="Retrieval  x N\nquery embed, Qdrant top-k,\noptional reranker, node failover"];
+    generation [label="Generation  x N\nprompt + citations, Groq API,\nbounded retries, tokens & cost"];
+    embedding [label="Embedding  x N\nBAAI/bge-small-en-v1.5\n(fastembed, ONNX CPU)"];
+  }
+
+  subgraph cluster_offline {
+    label="Offline pipeline (ingestion)"; style="rounded,dashed"; color="#4F83C2"; fontcolor="#1F3A5F";
+    raw [label="data/raw\nUBL policy PDFs (text + scanned)", shape=folder, fillcolor="#FFFFFF"];
+    ingapi [label="Ingestion API\nupload, dedup check, enqueue"];
+    queue [label="Redis queue\ningest:queue", shape=cylinder, fillcolor="#FFFFFF"];
+    workers [label="Ingestion workers  x N\npypdf + Tesseract OCR, clean,\nsection detection, token chunking,\nversion swap, failure isolation"];
+  }
+
+  subgraph cluster_data {
+    label="Data layer"; style="rounded,dashed"; color="#4F83C2"; fontcolor="#1F3A5F";
+    qdrant [label="Qdrant cluster (3 nodes)\n3 shards x replication factor 2\npersistent volumes", shape=cylinder, fillcolor="#FFFFFF"];
+    redis [label="Redis\nqueue, job state, registry,\nembedding + answer cache", shape=cylinder, fillcolor="#FFFFFF"];
+  }
+
+  groq [label="Groq LLM API\n(external)", shape=oval, fillcolor="#FFFFFF", style="filled,dashed"];
+
+  subgraph cluster_obs {
+    label="Observability (separate compose file)"; style="rounded,dashed"; color="#98A2B3"; fontcolor="#475467";
+    node [fillcolor="#F6F8FB", color="#667085"];
+    prom [label="Prometheus\nDNS discovery of replicas,\nalert rules"];
+    am [label="Alertmanager"];
+    graf [label="Grafana\ndashboards"];
+    loki [label="Loki"];
+    alloy [label="Alloy\n(docker log shipper)"];
+    cadv [label="cAdvisor"];
+  }
+
+  user -> lb [label="POST /query"];
+  lb -> gateway;
+  gateway -> lb [label="retrieve / generate", style=dashed];
+  lb -> retrieval; lb -> generation; lb -> embedding;
+  retrieval -> qdrant [label="search"];
+  retrieval -> redis [label="cache", style=dotted];
+  gateway -> redis [label="cache", style=dotted];
+  generation -> groq [label="HTTPS"];
+
+  raw -> ingapi [label="POST /ingest/raw"];
+  user -> ingapi [label="POST /documents", style=dashed];
+  ingapi -> queue; queue -> workers;
+  workers -> embedding [label="passages (via lb)", style=dashed];
+  workers -> qdrant [label="upsert / delete"];
+
+  prom -> gateway [style=dotted, arrowhead=none, color="#98A2B3"];
+  prom -> am; graf -> prom; graf -> loki; alloy -> loki; prom -> cadv [style=dotted, arrowhead=none, color="#98A2B3"];
+}

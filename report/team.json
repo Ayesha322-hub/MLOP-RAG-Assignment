@@ -1,0 +1,12 @@
+{
+  "title": "Building a Scalable RAG System with RAGOps",
+  "subtitle": "Insurance Policy Question Answering over UBL Insurers Policy Wordings",
+  "course": "Machine Learning Operations (MLOps) - Assignment 03",
+  "members": ["[Member 1 name - Roll no.]", "[Member 2 name - Roll no.]", "[Member 3 name - Roll no.]"],
+  "instructor": "[Instructor name]",
+  "date": "",
+  "repository_url": "[GitHub repository URL]",
+  "grafana_live_url": "[Grafana live URL]",
+  "dataset_snapshot_date": "[date the UBL PDFs were downloaded]",
+  "machine": "[CPU / RAM / OS of the machine used for the measurements, e.g. 8-core Ryzen 7, 16 GB, Windows 11 + Docker Desktop (WSL2)]"
+}
